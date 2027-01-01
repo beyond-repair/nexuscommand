@@ -1,5 +1,6 @@
 import type { Thinker, Sql } from "./company-store";
 import { expireLeases } from "./company-lease.ts";
+import { assertProductAccess } from "./entitlement.ts";
 
 export type SchedulerStatus = "running" | "paused" | "stopped";
 
@@ -69,14 +70,14 @@ export async function eligibleMissionId(sql: Sql, orgId: string): Promise<string
       )
       and (
         m.budget_cents is null or (
-          coalesce((select sum(amount_cents) from payments p where p.mission_id = m.id and p.voided_at is null), 0)
+          coalesce((select sum(amount_cents) from payments p where p.mission_id = m.id and p.voided_at is null and p.direction = 'out'), 0)
           + coalesce((select sum(amount_cents) from commitments c where c.mission_id = m.id and c.status = ${"open"} and c.kind = ${"reserved"}), 0)
         ) < m.budget_cents
       )
       and (
         (select spending_ceiling_cents from portfolio_limits where organization_id = m.organization_id) is null
         or (
-          coalesce((select sum(amount_cents) from payments p where p.organization_id = m.organization_id and p.voided_at is null), 0)
+          coalesce((select sum(amount_cents) from payments p where p.organization_id = m.organization_id and p.voided_at is null and p.direction = 'out'), 0)
           + coalesce((select sum(amount_cents) from commitments c where c.organization_id = m.organization_id and c.status = ${"open"} and c.kind = ${"reserved"}), 0)
         ) < (select spending_ceiling_cents from portfolio_limits where organization_id = m.organization_id)
       )
@@ -105,6 +106,7 @@ export async function schedulerTick(sql: Sql, think: Thinker): Promise<{ ran: nu
       if (missionId) {
         const owner = await sql<{ owner_user_id: string }>`select owner_user_id from organizations where id = ${org.organization_id}`;
         if (owner[0]?.owner_user_id) {
+          await assertProductAccess(sql, owner[0].owner_user_id);
           await runNext(sql, owner[0].owner_user_id, missionId, think);
           ran += 1;
         }

@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, createFileRoute } from "@tanstack/react-router";
-import { PayCard, RunTokenNote } from "@/components/company-notes";
+import { RunTokenNote } from "@/components/company-notes";
 import { Shell, useReadySession } from "@/components/shell";
 import { Alert, Button, controlClass, when } from "@/components/nexus-ui";
 import { agentBySlug, ASSIGNMENT_LABEL, CHECK_OWNER, dollarsToCents, formatMoney, MISSION_LABEL, MISSION_PATH, reworkFrom } from "@/lib/nexus/company";
@@ -550,7 +550,7 @@ function MissionBody({ missionId }: { missionId: string }) {
       ) : null}
 
       {status === "AWAITING_ACCEPTANCE" || status === "ACCEPTED" || data.payments.length > 0 || (status !== "PROPOSED" && status !== "CANCELLED") ? (
-        <MissionLedger missionId={mission.id} rows={data.payments} poster={status === "AWAITING_ACCEPTANCE" || status === "ACCEPTED"} onChange={reload} />
+        <MissionLedger missionId={mission.id} rows={data.payments} onChange={reload} />
       ) : null}
 
       <TaskLinks missionId={mission.id} links={data.taskLinks} onChange={reload} />
@@ -630,12 +630,10 @@ function TaskLinks({
 function MissionLedger({
   missionId,
   rows,
-  poster,
   onChange,
 }: {
   missionId: string;
-  rows: Array<{ id: string; payer: string; amountCents: number; note: string; voidedAt: string | null; createdAt: string }>;
-  poster: boolean;
+  rows: Array<{ id: string; payer: string; amountCents: number; note: string; voidedAt: string | null; createdAt: string; direction: "in" | "out"; entryKind: "receipt" | "reversal" | "expenditure" }>;
   onChange: () => void;
 }) {
   const [payer, setPayer] = useState("");
@@ -645,8 +643,8 @@ function MissionLedger({
   const [voiding, setVoiding] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const cents = dollarsToCents(amount);
-  const active = rows.filter((row) => !row.voidedAt);
-  const total = active.reduce((sum, row) => sum + row.amountCents, 0);
+  const active = rows.filter((row) => !row.voidedAt && row.direction === "in");
+  const total = active.reduce((sum, row) => sum + (row.entryKind === "reversal" ? -row.amountCents : row.amountCents), 0);
 
   async function record(event: FormEvent) {
     event.preventDefault();
@@ -685,9 +683,9 @@ function MissionLedger({
 
   return (
     <section className="mt-8 max-w-xl">
-      <PayCard poster={poster} recordedCents={total} recordedLabel="On this mission" />
+      <p className="text-sm text-muted">Revenue on this mission {formatMoney(total)}. Revenue does not consume the mission budget. NEXUS does not collect the money.</p>
       <form onSubmit={(event) => void record(event)} className="mt-4 space-y-2">
-        <p className="text-sm text-muted">Record money that already arrived for this mission. NEXUS does not collect it.</p>
+        <p className="text-sm text-muted">Record money that already arrived for this mission.</p>
         <input value={payer} onChange={(event) => setPayer(event.target.value)} placeholder="Who paid" className={`${controlClass} h-11`} />
         <input value={amount} onChange={(event) => setAmount(event.target.value)} inputMode="decimal" placeholder="Amount, 25.00" className={`${controlClass} h-11`} />
         <input value={payNote} onChange={(event) => setPayNote(event.target.value)} placeholder="Note" className={`${controlClass} h-11`} />
@@ -702,7 +700,7 @@ function MissionLedger({
             <li key={row.id} className="py-3 text-sm">
               <span className={row.voidedAt ? "text-muted line-through" : ""}>{row.payer}</span>
               <span className="float-right font-mono tabular-nums">{formatMoney(row.amountCents)}</span>
-              <span className="mt-1 block text-xs text-muted">{row.voidedAt ? `Voided ${when(row.voidedAt)}` : when(row.createdAt)}{row.note ? ` · ${row.note}` : ""}</span>
+              <span className="mt-1 block text-xs text-muted">{row.entryKind} · {row.voidedAt ? `Voided ${when(row.voidedAt)}` : when(row.createdAt)}{row.note ? ` · ${row.note}` : ""}</span>
               {row.voidedAt ? null : (
                 <button type="button" className="mt-1 inline-flex h-11 items-center text-sm text-danger" disabled={busy} onClick={() => void voidRow(row.id)}>
                   {voiding === row.id ? "Confirm void" : "Void this record"}

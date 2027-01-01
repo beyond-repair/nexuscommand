@@ -41,7 +41,8 @@ test("two charges cannot pass the same ceiling and an estimate does not consume 
       mission_id text,
       amount_cents integer not null,
       voided_at timestamptz,
-      department_slug text not null default ''
+      department_slug text not null default '',
+      direction text not null default 'out'
     );
     create table commitments (
       id text primary key,

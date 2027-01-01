@@ -18,7 +18,7 @@ A row is not done because a table or screen exists. It is done when the workflow
 | Independent QA bound to an artifact hash | Tested | `qa_reports`, sandbox | A new report must not cover a changed artifact |
 | Leases, fencing, scheduler run/pause/stop, dead letter | Tested | `execution_jobs`, `scheduler_state` | Pause and stop do not drain or start work |
 | Outbox delivery receipt | Tested | `outbox_events`, `outbox_deliveries` | Delivery does not authorize, accept, or move money |
-| Spending ceiling, commitments, payment records | Tested | `payments`, `commitments`, `department_budgets` | Not a general ledger and not a bank transfer |
+| Spending ceiling, commitments, payment records | Tested | `payments`, `commitments`, `department_budgets` | Revenue and expenditure are separate. Not a general ledger and not a bank transfer |
 | Specification versions and requirement links | Tested | `specifications`, `requirements` | Do not overwrite an accepted version |
 | Integration registry, sealed secrets, GitHub read-only | Tested | `integrations`, `integration_secrets`, `github_*` | GitHub is not authenticated. Writes stay refused |
 | Cross-organization lease denial | Tested | lease test with `org_a` and `org_b` | Not a multi-business product |
@@ -105,7 +105,9 @@ Depends on: M2.
 Database:
 
 - `parties(id, organization_id, kind, display_name, status, created_at)`
-- `party_roles(id, organization_id, party_id, role, status)` where role is `customer`, `supplier`, or `employee`
+- `party_roles(id, organization_id, party_id, role, status)` where role is `customer`, `supplier`, `employee`, `contractor`, or `contact`. The earlier product line named three roles. The implemented check constraint supports these five.
+- `party_roles(organization_id, party_id)` and `party_contacts(organization_id, party_id)` reference `parties(organization_id, id)`.
+- An inactive role is not restored by assigning it again. Reactivation is a separate owner action.
 - `party_contacts(id, organization_id, party_id, label, value, created_at)`
 
 Tasks:

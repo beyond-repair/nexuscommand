@@ -20,7 +20,8 @@ import {
   nextDefects,
   nextMemory,
   ownedChecksPass,
-  PAYMENT,
+  DEFAULT_WORKSPACE_NAME,
+  PLATFORM_BILLING,
   PIPELINE,
   planFromModel,
   renderVerification,
@@ -33,6 +34,7 @@ import {
   providerDecision,
   type DataClass,
 } from "./company.ts";
+import { consumePlatformUsage } from "./entitlement.ts";
 import { extractHtml, executeArtifact, sha256, type RuntimeReport } from "./qa-sandbox.ts";
 import { atomically, cancelLeases, claimLease, commitLease, expireLeases, failLease, renewLease } from "./company-lease.ts";
 import { childBlocksAcceptance, clampPriority, deriveFindings, type IntelMission } from "./intelligence.ts";
@@ -148,6 +150,7 @@ export type CommandCenter = {
   finance: {
     ceilingCents: number | null;
     spentCents: number;
+    revenueCents: number;
     reservedCents: number;
     estimateCents: number;
     remainingCents: number | null;
@@ -357,11 +360,16 @@ export type PaymentRow = {
   missionId: string | null;
   missionTitle: string | null;
   createdAt: string;
+  direction: "in" | "out";
+  entryKind: "receipt" | "reversal" | "expenditure";
+  reversesId: string | null;
 };
 
 export type PaymentsView = {
-  destination: typeof PAYMENT;
+  destination: typeof PLATFORM_BILLING;
   totalCents: number;
+  revenueCents: number;
+  expenditureCents: number;
   rows: PaymentRow[];
   missions: Array<{ id: string; title: string }>;
   finance: CommandCenter["finance"];
@@ -383,8 +391,10 @@ export async function commandCenter(sql: Sql, userId: string): Promise<CommandCe
   const awaiting = missions.filter((mission) => mission.status === "AWAITING_ACCEPTANCE");
   const defectRows = await sql<{ open: unknown }>`select count(*)::int as open from defects
     where organization_id = ${ws.orgId} and status = ${"open"}`;
-  const paid = await sql<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from payments
-    where organization_id = ${ws.orgId} and voided_at is null`;
+  const paid = await sql<{ total: unknown }>`select coalesce(sum(
+      case when entry_kind = ${"reversal"} then -amount_cents else amount_cents end
+    ), 0)::int as total from payments
+    where organization_id = ${ws.orgId} and voided_at is null and direction = ${"in"}`;
   await expireLeases(sql);
   const workerRows = await sql<{ status: string; count: unknown }>`
     select status, count(*)::int as count from execution_jobs
@@ -897,7 +907,7 @@ export async function planMission(sql: Sql, userId: string, missionId: string, t
   await noteReuse(sql, ws.orgId, mission.id, memory.ids);
   const thought = await gatedThink(sql, ws.orgId, think, {
     system:
-      "You are the CEO of Atomic Dream Labs inside NEXUS. You write a plan. You do not execute it and you cannot accept it. Return JSON only. Do not contradict verified memory.",
+      `You are the CEO of ${ws.orgName} inside NEXUS. You write a plan. You do not execute it and you cannot accept it. Return JSON only. Do not contradict verified memory.`,
     user: `Objective:\n${mission.objective}\n\nOwner's answer, if any:\n${mission.answers.trim() || "None yet."}\n\nVerified memory from accepted missions:\n${memory.text || "None yet."}\n\nReturn JSON with keys title (string), strategy (markdown), questions (array of at most 2 strings; empty if the objective is specific), assignments (array of {agent, title, brief}). Agents must be chosen from: researcher, product, architect, designer, developer, qa, coo. Briefs are one or two sentences. Do not claim the mission is finished.`,
   }, mission.classification === "confidential" ? "confidential" : "internal");
   const plan = thought.text.trim() ? planFromModel(mission.objective, thought.text) : localPlan(mission.objective);
@@ -1038,6 +1048,7 @@ export async function runNext(
     const produced = await produce(
       sql,
       ws.orgId,
+      ws.orgName,
       next,
       mission.objective,
       mission.strategy,
@@ -1864,20 +1875,25 @@ export async function payments(sql: Sql, userId: string): Promise<PaymentsView> 
     mission_id: string | null;
     mission_title: string | null;
     created_at: unknown;
-  }>`select p.id, p.payer, p.amount_cents, p.method, p.destination, p.note, p.voided_at, p.mission_id, m.title as mission_title, p.created_at
+    direction: string;
+    entry_kind: string;
+    reverses_id: string | null;
+  }>`select p.id, p.payer, p.amount_cents, p.method, p.destination, p.note, p.voided_at, p.mission_id, m.title as mission_title, p.created_at,
+      p.direction, p.entry_kind, p.reverses_id
     from payments p
     left join missions m on m.id = p.mission_id and m.organization_id = p.organization_id
     where p.organization_id = ${ws.orgId}
     order by p.created_at desc limit 40`;
-  const total = await sql<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from payments
-    where organization_id = ${ws.orgId} and voided_at is null`;
+  const finance = await financeSnapshot(sql, ws.orgId);
   const missions = await listMissions(sql, ws.orgId);
   return {
-    destination: PAYMENT,
-    totalCents: num(total[0]?.total),
+    destination: PLATFORM_BILLING,
+    totalCents: finance.revenueCents,
+    revenueCents: finance.revenueCents,
+    expenditureCents: finance.spentCents,
     rows: rows.map(toPayment),
     missions: missions.map((mission) => ({ id: mission.id, title: mission.title })),
-    finance: await financeSnapshot(sql, ws.orgId),
+    finance,
   };
 }
 
@@ -1902,6 +1918,44 @@ export async function recordPayment(
   }
   const requested = (input.department ?? "").trim();
   const department = DEPARTMENTS.some((item) => item.slug === requested) ? requested : "";
+  await atomically(sql, async (tx) => {
+    await tx`insert into payments (
+      id, organization_id, mission_id, payer, amount_cents, method, destination, note, created_by, department_slug,
+      direction, entry_kind, reverses_id
+    ) values (
+      ${nid("pay")}, ${ws.orgId}, ${missionId}, ${payer}, ${cents}, ${"recorded"}, ${ws.orgName}, ${note}, ${userId}, ${department},
+      ${"in"}, ${"receipt"}, ${null}
+    )`;
+    await audit(
+      tx,
+      ws,
+      userId,
+      "payment.recorded",
+      missionId ?? ws.orgId,
+      null,
+      null,
+      `${formatMoney(cents)} received from ${payer}${missionTitle ? ` · ${missionTitle}` : ""}. Revenue does not consume the spending ceiling.`,
+    );
+  });
+}
+
+/** Outgoing business expenditure. Governed by the spending ceiling, mission budget, and department budget. */
+export async function recordExpenditure(
+  sql: Sql,
+  userId: string,
+  input: { payee: string; amount: string; note: string; missionId: string; department?: string },
+): Promise<void> {
+  const payee = input.payee.trim().replace(/\s+/g, " ");
+  if (payee.length < 2 || payee.length > 80) throw new CompanyError("Name who was paid.");
+  const cents = dollarsToCents(input.amount);
+  if (cents == null) throw new CompanyError("Enter an amount like 25 or 25.00.");
+  const note = input.note.trim().slice(0, 500);
+  const ws = await ensureCompany(sql, userId);
+  assertOwner(ws);
+  let missionId: string | null = null;
+  if (input.missionId.trim()) missionId = (await mustMission(sql, ws.orgId, input.missionId.trim())).id;
+  const requested = (input.department ?? "").trim();
+  const department = DEPARTMENTS.some((item) => item.slug === requested) ? requested : "";
   await commitCharge(sql, {
     orgId: ws.orgId,
     missionId,
@@ -1910,21 +1964,69 @@ export async function recordPayment(
     kind: "charge",
     write: async (tx) => {
       await tx`insert into payments (
-        id, organization_id, mission_id, payer, amount_cents, method, destination, note, created_by, department_slug
+        id, organization_id, mission_id, payer, amount_cents, method, destination, note, created_by, department_slug,
+        direction, entry_kind, reverses_id
       ) values (
-        ${nid("pay")}, ${ws.orgId}, ${missionId}, ${payer}, ${cents}, ${PAYMENT.method}, ${PAYMENT.cashtag}, ${note}, ${userId}, ${department}
+        ${nid("pay")}, ${ws.orgId}, ${missionId}, ${payee}, ${cents}, ${"recorded"}, ${ws.orgName}, ${note}, ${userId}, ${department},
+        ${"out"}, ${"expenditure"}, ${null}
       )`;
       await audit(
         tx,
         ws,
         userId,
-        "payment.recorded",
+        "expenditure.recorded",
         missionId ?? ws.orgId,
         null,
         null,
-        `${formatMoney(cents)} from ${payer} via ${PAYMENT.method} ${PAYMENT.cashtag}${missionTitle ? ` · ${missionTitle}` : ""}`,
+        `${formatMoney(cents)} paid to ${payee}. This expenditure counts against the spending ceiling.`,
       );
     },
+  });
+}
+
+/** Revenue reversal. It reduces recorded revenue and does not consume a spending ceiling. */
+export async function reverseRevenue(sql: Sql, userId: string, paymentId: string, note: string): Promise<void> {
+  const ws = await ensureCompany(sql, userId);
+  assertOwner(ws);
+  const rows = await sql<{
+    id: string;
+    payer: string;
+    amount_cents: unknown;
+    voided_at: unknown;
+    direction: string;
+    entry_kind: string;
+    mission_id: string | null;
+    department_slug: string;
+  }>`select id, payer, amount_cents, voided_at, direction, entry_kind, mission_id, department_slug
+    from payments where id = ${paymentId} and organization_id = ${ws.orgId} limit 1`;
+  const receipt = rows[0];
+  if (!receipt) throw new CompanyError("That receipt is not in this company.");
+  if (receipt.direction !== "in" || receipt.entry_kind !== "receipt") {
+    throw new CompanyError("Only a revenue receipt can be reversed. Expenditure is voided, not reversed.");
+  }
+  if (receipt.voided_at) throw new CompanyError("A voided receipt cannot be reversed.");
+  const prior = await sql<{ id: string }>`select id from payments
+    where organization_id = ${ws.orgId} and reverses_id = ${receipt.id} and voided_at is null limit 1`;
+  if (prior[0]) throw new CompanyError("That receipt already has a reversal.");
+  const cents = num(receipt.amount_cents);
+  await atomically(sql, async (tx) => {
+    await tx`insert into payments (
+      id, organization_id, mission_id, payer, amount_cents, method, destination, note, created_by, department_slug,
+      direction, entry_kind, reverses_id
+    ) values (
+      ${nid("pay")}, ${ws.orgId}, ${receipt.mission_id}, ${receipt.payer}, ${cents}, ${"recorded"}, ${ws.orgName},
+      ${note.trim().slice(0, 500)}, ${userId}, ${receipt.department_slug}, ${"in"}, ${"reversal"}, ${receipt.id}
+    )`;
+    await audit(
+      tx,
+      ws,
+      userId,
+      "revenue.reversed",
+      receipt.id,
+      null,
+      null,
+      `${formatMoney(cents)} from ${receipt.payer} reversed. Revenue reversals do not consume the spending ceiling.`,
+    );
   });
 }
 
@@ -1967,7 +2069,11 @@ async function missionPayments(sql: Sql, orgId: string, missionId: string): Prom
     mission_id: string | null;
     mission_title: string | null;
     created_at: unknown;
-  }>`select p.id, p.payer, p.amount_cents, p.method, p.destination, p.note, p.voided_at, p.mission_id, m.title as mission_title, p.created_at
+    direction: string;
+    entry_kind: string;
+    reverses_id: string | null;
+  }>`select p.id, p.payer, p.amount_cents, p.method, p.destination, p.note, p.voided_at, p.mission_id, m.title as mission_title, p.created_at,
+      p.direction, p.entry_kind, p.reverses_id
     from payments p
     left join missions m on m.id = p.mission_id and m.organization_id = p.organization_id
     where p.organization_id = ${orgId} and p.mission_id = ${missionId}
@@ -2016,6 +2122,9 @@ function toPayment(row: {
   mission_id: string | null;
   mission_title: string | null;
   created_at: unknown;
+  direction: string;
+  entry_kind: string;
+  reverses_id: string | null;
 }): PaymentRow {
   const voidedAt = iso(row.voided_at);
   return {
@@ -2029,12 +2138,16 @@ function toPayment(row: {
     missionId: row.mission_id,
     missionTitle: row.mission_title,
     createdAt: iso(row.created_at),
+    direction: row.direction === "out" ? "out" : "in",
+    entryKind: row.entry_kind === "reversal" || row.entry_kind === "expenditure" ? row.entry_kind : "receipt",
+    reversesId: row.reverses_id,
   };
 }
 
 async function produce(
   sql: Sql,
   orgId: string,
+  workspaceName: string,
   next: AssignmentRow,
   objective: string,
   strategy: string,
@@ -2089,7 +2202,7 @@ async function produce(
   const agent = agentBySlug(slug);
   const thought = agent
     ? await gatedThink(sql, orgId, think, {
-        system: systemPrompt(agent),
+        system: systemPrompt(agent, workspaceName),
         user: `Objective:\n${objective}\n\nOwner's answer:\n${answers.trim() || "None yet."}\n\nStrategy:\n${strategy.slice(0, 1500)}\n\nVerified memory from accepted missions:\n${memory || "None yet."}\n\n${
           defects ? `Open defects. Fix what belongs to you. Do not claim quality passed:\n${defects}\n\n` : ""
         }Your assignment: ${next.title}\n${next.brief}\n\nPrior work:\n${priorText || "None yet."}`,
@@ -2319,12 +2432,12 @@ export async function commitCharge(sql: Sql, input: {
     await tx`select spending_ceiling_cents from portfolio_limits where organization_id = ${input.orgId} for update`;
     const ceiling = await tx<{ spending_ceiling_cents: unknown }>`select spending_ceiling_cents from portfolio_limits where organization_id = ${input.orgId}`;
     const companySpent = await tx<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from payments
-      where organization_id = ${input.orgId} and voided_at is null`;
+      where organization_id = ${input.orgId} and voided_at is null and direction = ${"out"}`;
     const companyReserved = await tx<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from commitments
       where organization_id = ${input.orgId} and status = ${"open"} and kind = ${"reserved"}`;
     const missionSpent = input.missionId
       ? await tx<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from payments
-          where mission_id = ${input.missionId} and voided_at is null`
+          where mission_id = ${input.missionId} and voided_at is null and direction = ${"out"}`
       : [{ total: 0 }];
     const missionReserved = input.missionId
       ? await tx<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from commitments
@@ -2339,7 +2452,7 @@ export async function commitCharge(sql: Sql, input: {
       : [];
     const departmentSpent = input.department
       ? await tx<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from payments
-          where organization_id = ${input.orgId} and department_slug = ${input.department} and voided_at is null`
+          where organization_id = ${input.orgId} and department_slug = ${input.department} and voided_at is null and direction = ${"out"}`
       : [{ total: 0 }];
     const departmentReserved = input.department
       ? await tx<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from commitments
@@ -2366,7 +2479,11 @@ export async function commitCharge(sql: Sql, input: {
 async function financeSnapshot(sql: Sql, orgId: string): Promise<CommandCenter["finance"]> {
   const ceiling = await sql<{ spending_ceiling_cents: unknown }>`select spending_ceiling_cents from portfolio_limits where organization_id = ${orgId}`;
   const spent = await sql<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from payments
-    where organization_id = ${orgId} and voided_at is null`;
+    where organization_id = ${orgId} and voided_at is null and direction = ${"out"}`;
+  const revenue = await sql<{ total: unknown }>`select coalesce(sum(
+      case when entry_kind = ${"reversal"} then -amount_cents else amount_cents end
+    ), 0)::int as total from payments
+    where organization_id = ${orgId} and voided_at is null and direction = ${"in"}`;
   const reserved = await sql<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from commitments
     where organization_id = ${orgId} and status = ${"open"} and kind = ${"reserved"}`;
   const estimates = await sql<{ total: unknown }>`select coalesce(sum(amount_cents), 0)::int as total from commitments
@@ -2377,6 +2494,7 @@ async function financeSnapshot(sql: Sql, orgId: string): Promise<CommandCenter["
   return {
     ceilingCents,
     spentCents,
+    revenueCents: num(revenue[0]?.total),
     reservedCents,
     estimateCents: num(estimates[0]?.total),
     remainingCents: ceilingCents == null ? null : ceilingCents - spentCents - reservedCents,
@@ -2908,7 +3026,7 @@ async function ensureCompany(sql: Sql, userId: string): Promise<Workspace> {
   } else {
     const orgId = nid("org");
     try {
-      await sql`insert into organizations (id, name, owner_user_id) values (${orgId}, ${"Atomic Dream Labs"}, ${userId})`;
+      await sql`insert into organizations (id, name, owner_user_id) values (${orgId}, ${DEFAULT_WORKSPACE_NAME}, ${userId})`;
       await sql`insert into memberships (id, organization_id, user_id, role) values (${nid("mbr")}, ${orgId}, ${userId}, ${"owner"})`;
     } catch (error) {
       if (!isUnique(error)) throw error;
@@ -2928,13 +3046,9 @@ async function ensureCompany(sql: Sql, userId: string): Promise<Workspace> {
       id, organization_id, project_id, task_id, actor_id, actor_kind, action, target, from_state, to_state, detail
     ) values (
       ${nid("aud")}, ${orgId}, ${null}, ${null}, ${userId}, ${"human"}, ${"organization.created"}, ${orgId},
-      ${null}, ${null}, ${"Atomic Dream Labs workspace opened"}
+      ${null}, ${null}, ${"Workspace opened"}
     )`;
-    ws = { orgId, role: "owner", orgName: "Atomic Dream Labs" };
-  }
-  if (ws.orgName === "ADL workspace") {
-    await sql`update organizations set name = ${"Atomic Dream Labs"} where id = ${ws.orgId} and name = ${"ADL workspace"}`;
-    ws = { ...ws, orgName: "Atomic Dream Labs" };
+    ws = { orgId, role: "owner", orgName: DEFAULT_WORKSPACE_NAME };
   }
   await seed(sql, ws.orgId);
   await sql`insert into scheduler_state (organization_id, status)
@@ -3058,6 +3172,10 @@ async function gatedThink(
   const gate = unpricedDispatch(policy, quote.kind);
   if (!gate.allow) {
     return { text: "", model: "", unavailable: true, provider: "local", outcome: "withheld", durationMs: 0, errorCategory: gate.reason };
+  }
+  const usage = await consumePlatformUsage(sql, orgId, 1);
+  if (!usage.allow) {
+    return { text: "", model: "", unavailable: true, provider: "local", outcome: "withheld", durationMs: 0, errorCategory: usage.reason };
   }
   const now = Date.now();
   const recent = (modelCalls.get(orgId) ?? []).filter((at) => now - at < 60_000);
