@@ -550,7 +550,7 @@ function MissionBody({ missionId }: { missionId: string }) {
       ) : null}
 
       {status === "AWAITING_ACCEPTANCE" || status === "ACCEPTED" || data.payments.length > 0 || (status !== "PROPOSED" && status !== "CANCELLED") ? (
-        <MissionLedger missionId={mission.id} rows={data.payments} onChange={reload} />
+        <MissionLedger missionId={mission.id} rows={data.payments} revenueCents={data.revenueCents} onChange={reload} />
       ) : null}
 
       <TaskLinks missionId={mission.id} links={data.taskLinks} onChange={reload} />
@@ -630,10 +630,12 @@ function TaskLinks({
 function MissionLedger({
   missionId,
   rows,
+  revenueCents,
   onChange,
 }: {
   missionId: string;
   rows: Array<{ id: string; payer: string; amountCents: number; note: string; voidedAt: string | null; createdAt: string; direction: "in" | "out"; entryKind: "receipt" | "reversal" | "expenditure" }>;
+  revenueCents: number;
   onChange: () => void;
 }) {
   const [payer, setPayer] = useState("");
@@ -643,8 +645,7 @@ function MissionLedger({
   const [voiding, setVoiding] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const cents = dollarsToCents(amount);
-  const active = rows.filter((row) => !row.voidedAt && row.direction === "in");
-  const total = active.reduce((sum, row) => sum + (row.entryKind === "reversal" ? -row.amountCents : row.amountCents), 0);
+  const total = revenueCents;
 
   async function record(event: FormEvent) {
     event.preventDefault();

@@ -7,6 +7,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { CompanyError, DEFAULT_WORKSPACE_NAME } from "./company.ts";
 import {
   commandCenter,
+  missionView,
   payments,
   recordExpenditure,
   recordPayment,
@@ -179,5 +180,73 @@ test("a recorded revenue row does not make a mission ineligible under its budget
     );
   `);
   assert.equal(await eligibleMissionId(sql, orgId), null);
+  await db.close();
+});
+
+test("voiding a reversed receipt does not drive revenue negative, and concurrent reversals cannot double-subtract", async () => {
+  const { db, sql } = await migrated();
+  const userId = "user_reverse";
+  await commandCenter(sql, userId);
+  const mission = await submitMission(sql, userId, "Reverse a receipt without losing the ledger total.");
+  await recordPayment(sql, userId, {
+    payer: "Customer",
+    amount: "10.00",
+    note: "Paid",
+    missionId: mission.missionId,
+  });
+  const receipt = (await payments(sql, userId)).rows.find((row) => row.entryKind === "receipt");
+  assert.ok(receipt);
+  const attempts = await Promise.allSettled([
+    reverseRevenue(sql, userId, receipt.id, "First reversal"),
+    reverseRevenue(sql, userId, receipt.id, "Second reversal"),
+  ]);
+  assert.equal(attempts.filter((row) => row.status === "fulfilled").length, 1);
+  assert.equal(attempts.filter((row) => row.status === "rejected").length, 1);
+  const reversed = await payments(sql, userId);
+  assert.equal(reversed.revenueCents, 0);
+  assert.equal(reversed.rows.filter((row) => row.entryKind === "reversal" && !row.voidedAt).length, 1);
+
+  await voidPayment(sql, userId, receipt.id);
+  const voided = await payments(sql, userId);
+  assert.equal(voided.revenueCents, 0);
+  assert.equal(voided.rows.filter((row) => row.entryKind === "reversal" && row.voidedAt).length, 1);
+  await db.close();
+});
+
+test("mission revenue uses every receipt, not only the latest twenty rows", async () => {
+  const { db, sql } = await migrated();
+  const userId = "user_window";
+  await commandCenter(sql, userId);
+  const mission = await submitMission(sql, userId, "Keep the mission revenue total complete.");
+  const org = await db.query<{ id: string }>("select id from organizations where owner_user_id = 'user_window'");
+  const orgId = org.rows[0]?.id ?? "";
+  await db.query(
+    `insert into payments (
+      id, organization_id, mission_id, payer, amount_cents, method, destination, created_by, direction, entry_kind, created_at
+    ) values (
+      'pay_old', $1, $2, 'Early customer', 500, 'recorded', 'My Workspace', $3, 'in', 'receipt', now() - interval '2 days'
+    )`,
+    [orgId, mission.missionId, userId],
+  );
+  for (let index = 0; index < 20; index += 1) {
+    await db.query(
+      `insert into payments (
+        id, organization_id, mission_id, payer, amount_cents, method, destination, created_by, direction, entry_kind
+      ) values ($1, $2, $3, 'Later customer', 100, 'recorded', 'My Workspace', $4, 'in', 'receipt')`,
+      [`pay_later_${index}`, orgId, mission.missionId, userId],
+    );
+  }
+  await db.query(
+    `insert into payments (
+      id, organization_id, mission_id, payer, amount_cents, method, destination, created_by, direction, entry_kind, reverses_id
+    ) values (
+      'pay_rev_old', $1, $2, 'Early customer', 500, 'recorded', 'My Workspace', $3, 'in', 'reversal', 'pay_old'
+    )`,
+    [orgId, mission.missionId, userId],
+  );
+  const view = await missionView(sql, userId, mission.missionId);
+  assert.equal(view.payments.length, 20);
+  assert.equal(view.payments.some((row) => row.id === "pay_old"), false);
+  assert.equal(view.revenueCents, 2000);
   await db.close();
 });

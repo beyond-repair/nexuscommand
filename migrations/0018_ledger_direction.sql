@@ -71,6 +71,11 @@ alter table payments drop constraint if exists payments_reverses_id_fkey;
 alter table payments add constraint payments_reverses_id_fkey
   foreign key (reverses_id) references payments (id);
 
+-- One active reversal per receipt. A voided reversal stays in history and does not block a later one.
+create unique index if not exists payments_active_reversal_uidx
+  on payments (reverses_id)
+  where reverses_id is not null and voided_at is null;
+
 create index if not exists payments_org_direction_idx on payments (organization_id, direction, voided_at);
 
 -- Platform billing is separate from customer business accounting.
