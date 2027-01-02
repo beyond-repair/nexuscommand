@@ -60,9 +60,12 @@ export async function assignRole(
     on conflict (organization_id, party_id, role) do nothing
     returning id`;
   if (rows[0]) return "created";
-  const existing = await sql<{ id: string }>`select id from party_roles
+  const existing = await sql<{ id: string; status: string }>`select id, status from party_roles
     where organization_id = ${input.orgId} and party_id = ${input.partyId} and role = ${input.role} limit 1`;
-  if (existing[0]) return "exists";
+  if (existing[0]?.status === "inactive") {
+    throw new CompanyError("That role is inactive. Reactivation is a separate owner action. Nothing was assigned.");
+  }
+  if (existing[0]?.status === "active") return "exists";
   throw new CompanyError("That party is not in this company. Nothing was assigned.");
 }
 
@@ -75,6 +78,30 @@ export async function deactivateRole(
     where organization_id = ${input.orgId} and party_id = ${input.partyId} and role = ${input.role} and status = 'active'
     returning id`;
   if (!rows[0]) throw new CompanyError("That active role is not in this company. Nothing was changed.");
+}
+
+/** Owner-authorized reactivation. An inactive role is not restored by assigning it again. */
+export async function reactivateRole(
+  sql: Sql,
+  input: { orgId: string; partyId: string; role: PartyRoleName; actorId: string },
+): Promise<"reactivated"> {
+  if (input.actorId.startsWith("svc:")) throw new CompanyError("An agent cannot reactivate a party role.");
+  const owner = await sql<{ role: string }>`select m.role from memberships m
+    join organizations o on o.id = m.organization_id
+    where m.organization_id = ${input.orgId} and m.user_id = ${input.actorId}
+      and o.owner_user_id = ${input.actorId} and m.role = ${"owner"}
+    limit 1`;
+  if (!owner[0]) throw new CompanyError("Only the owner can reactivate a party role.");
+  const current = await sql<{ id: string; status: string }>`select id, status from party_roles
+    where organization_id = ${input.orgId} and party_id = ${input.partyId} and role = ${input.role}
+    limit 1`;
+  if (!current[0]) throw new CompanyError("That role is not in this company. Nothing was reactivated.");
+  if (current[0].status === "active") throw new CompanyError("That role is already active. Nothing was reactivated.");
+  const rows = await sql<{ id: string }>`update party_roles set status = 'active'
+    where id = ${current[0].id} and organization_id = ${input.orgId} and status = 'inactive'
+    returning id`;
+  if (!rows[0]) throw new CompanyError("That role changed before it could be reactivated.");
+  return "reactivated";
 }
 
 export async function addContact(

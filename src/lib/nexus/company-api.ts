@@ -22,7 +22,9 @@ import {
   planMission,
   proposeSpecification,
   recordObservation,
+  recordExpenditure,
   recordPayment,
+  reverseRevenue,
   recordPrice,
   recoverRun,
   registerDevice,
@@ -55,6 +57,7 @@ import {
   workforce,
 } from "./company-store";
 import { assertCommandRate } from "./command-rate";
+import { assertProductAccess } from "./entitlement";
 import { schedulerTick } from "./scheduler";
 
 async function think(input: { system: string; user: string }): Promise<{ text: string; model: string; unavailable?: boolean; outcome?: "succeeded" | "failed" | "timeout"; durationMs?: number; errorCategory?: string }> {
@@ -128,6 +131,7 @@ export const loadCompany = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     ensureScheduler();
     const sql = db(await getSql());
+    await assertProductAccess(sql, context.userId);
     if (data.view === "command") return commandCenter(sql, context.userId);
     if (data.view === "mission") return missionView(sql, context.userId, data.missionId);
     if (data.view === "workforce") return workforce(sql, context.userId);
@@ -163,6 +167,7 @@ export const companyCommand = createServerFn({ method: "POST" })
     ensureScheduler();
     assertCommandRate(context.userId);
     const sql = db(await getSql());
+    await assertProductAccess(sql, context.userId);
     const thinker: Thinker = think;
     const missionId = data.missionId ?? "";
     if (data.type === "submit") return submitMission(sql, context.userId, data.objective ?? "");
@@ -212,6 +217,20 @@ export const companyCommand = createServerFn({ method: "POST" })
     }
     if (data.type === "void-payment") {
       await voidPayment(sql, context.userId, data.paymentId);
+      return { ok: true as const };
+    }
+    if (data.type === "record-expenditure") {
+      await recordExpenditure(sql, context.userId, {
+        payee: data.payer,
+        amount: data.amount,
+        note: data.note,
+        missionId,
+        department: data.department ?? "",
+      });
+      return { ok: true as const };
+    }
+    if (data.type === "reverse-revenue") {
+      await reverseRevenue(sql, context.userId, data.paymentId, data.note ?? "");
       return { ok: true as const };
     }
     if (data.type === "disclosure") {

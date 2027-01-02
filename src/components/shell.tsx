@@ -32,7 +32,7 @@ export function Shell({ children }: { children: ReactNode }) {
     <div className="mx-auto min-h-screen w-full max-w-6xl px-4 pb-24">
       <header className="flex items-center justify-between gap-3 py-4">
         <Link to="/" className="min-w-0">
-          <p className="font-mono text-xs text-muted">Atomic Dream Labs</p>
+          <p className="font-mono text-xs text-muted">NEXUS platform</p>
           <p className="flex items-baseline gap-2 text-lg font-medium leading-tight">
             NEXUS <span className="font-mono text-xs text-accent">2.0</span>
           </p>

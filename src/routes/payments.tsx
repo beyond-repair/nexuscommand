@@ -65,11 +65,12 @@ function Ledger() {
   return (
     <div className="grid gap-10 py-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
       <div>
-        <h1 className="text-2xl font-medium">Payments</h1>
+        <h1 className="text-2xl font-medium">Workspace ledger</h1>
         <p className="mt-2 max-w-xl text-sm text-muted">
-          {data.destination.business} is paid at {data.destination.cashtag}. This ledger is what you write down after the money arrives. It is not a receipt from Cash App.
+          Record money this workspace received or spent. Revenue does not consume the spending ceiling or a mission budget. Expenditure does. This is not a receipt from a payment provider, and it is not platform billing.
         </p>
-        <p className="mt-4 font-mono text-lg tabular-nums">Recorded {formatMoney(data.totalCents)}</p>
+        <p className="mt-4 font-mono text-lg tabular-nums">Revenue {formatMoney(data.revenueCents)}</p>
+        <p className="mt-1 font-mono text-lg tabular-nums">Expenditure {formatMoney(data.expenditureCents)}</p>
         <p className="mt-2 max-w-xl text-sm text-muted">
           Reserved {formatMoney(data.finance.reservedCents)}. Estimates {formatMoney(data.finance.estimateCents)} are not charges.
           {data.finance.ceilingCents == null
@@ -113,7 +114,30 @@ function Ledger() {
           </label>
           {formError ? <Alert>{formError}</Alert> : null}
           <Button type="submit" disabled={busy || payer.trim().length < 2 || cents == null}>
-            {busy ? "Recording…" : cents ? `Record ${formatMoney(cents)}` : "Record the payment"}
+            {busy ? "Recording…" : cents ? `Record revenue ${formatMoney(cents)}` : "Record revenue"}
+          </Button>
+        </form>
+
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setBusy(true);
+            setFormError(null);
+            void companyCommand({ data: { type: "record-expenditure", payer, amount, note, missionId, department } })
+              .then(() => {
+                setPayer("");
+                setAmount("");
+                setNote("");
+                reload();
+              })
+              .catch((err: unknown) => setFormError(errorText(err)))
+              .finally(() => setBusy(false));
+          }}
+          className="mt-6 max-w-xl"
+        >
+          <p className="text-sm text-muted">The same fields can record expenditure. Expenditure is checked against the ceiling and budgets.</p>
+          <Button type="submit" variant="quiet" className="mt-2" disabled={busy || payer.trim().length < 2 || cents == null}>
+            {cents ? `Record expenditure ${formatMoney(cents)}` : "Record expenditure"}
           </Button>
         </form>
 
@@ -124,7 +148,7 @@ function Ledger() {
             {data.rows.map((row) => (
               <li key={row.id} className="py-3">
                 <div className="flex items-baseline justify-between gap-3">
-                  <span className={`text-sm ${row.voidedAt ? "text-muted line-through" : ""}`}>{row.payer}</span>
+                  <span className={`text-sm ${row.voidedAt ? "text-muted line-through" : ""}`}>{row.entryKind} · {row.payer}</span>
                   <span className="font-mono text-sm tabular-nums">{formatMoney(row.amountCents)}</span>
                 </div>
                 <p className="mt-1 text-xs text-muted">
@@ -140,7 +164,24 @@ function Ledger() {
                 {row.note ? <p className="mt-1 text-sm text-muted">{row.note}</p> : null}
                 {row.voidedAt ? (
                   <p className="mt-1 text-xs text-muted">Voided {when(row.voidedAt)}. The row stays. This is not a refund.</p>
-                ) : (
+                ) : row.entryKind === "receipt" ? (
+                  <button
+                    type="button"
+                    className="mt-2 mr-4 inline-flex h-11 items-center text-sm text-accent"
+                    disabled={busy}
+                    onClick={() => {
+                      setBusy(true);
+                      setFormError(null);
+                      void companyCommand({ data: { type: "reverse-revenue", paymentId: row.id, note: "Revenue reversal" } })
+                        .then(() => reload())
+                        .catch((err: unknown) => setFormError(errorText(err)))
+                        .finally(() => setBusy(false));
+                    }}
+                  >
+                    Reverse revenue
+                  </button>
+                ) : null}
+                {row.voidedAt ? null : (
                   <button
                     type="button"
                     className="mt-2 inline-flex h-11 items-center text-sm text-danger"

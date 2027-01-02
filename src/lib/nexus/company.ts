@@ -194,12 +194,22 @@ const PIPELINE_COPY: Record<PipelineAgent, { title: string; brief: (objective: s
 
 export const WORKFORCE_MODEL = "gpt-oss-20b";
 
-export const PAYMENT = {
+/** New customer workspaces. Existing organization names are not rewritten. */
+export const DEFAULT_WORKSPACE_NAME = "My Workspace";
+
+/**
+ * Platform billing destination. This is not a customer workspace's business
+ * payment destination and recording customer revenue does not pay the platform.
+ */
+export const PLATFORM_BILLING = {
   business: "Atomic Dream Labs",
   method: "Cash App",
   cashtag: "$AtomicDreamLabs",
   qr: "/pay/cash-app.png",
 } as const;
+
+/** @deprecated Use PLATFORM_BILLING. Kept so existing imports resolve to the platform destination. */
+export const PAYMENT = PLATFORM_BILLING;
 
 /** Shown on the command center, the mission, governance, and the operating contract. */
 export const RUN_TOKEN =
@@ -403,7 +413,7 @@ export function localDraft(agent: PipelineAgent, objective: string, prior: strin
       `Objective: ${clean}`,
       "",
       "## User",
-      "The owner of Atomic Dream Labs, operating NEXUS directly.",
+      "The owner of this workspace, operating NEXUS directly.",
       "",
       "## Must be true",
       "- The result is a concrete artifact, not a claim that the work is done.",
@@ -590,9 +600,10 @@ export function assemblePacket(objective: string, artifacts: Partial<Record<Pipe
   return [`# Delivery packet`, "", `Objective: ${objective.trim()}`, "", ...parts].join("\n\n");
 }
 
-export function systemPrompt(agent: AgentSeed): string {
+export function systemPrompt(agent: AgentSeed, workspaceName = DEFAULT_WORKSPACE_NAME): string {
+  const name = workspaceName.trim() || DEFAULT_WORKSPACE_NAME;
   return [
-    `You are ${agent.name}, ${agent.title}, in the ${agent.department} department of Atomic Dream Labs.`,
+    `You are ${agent.name}, ${agent.title}, in the ${agent.department} department of ${name}.`,
     agent.responsibility,
     "Write a work product in markdown. Do not role-play a chat. Do not say the mission is complete or accepted.",
     "Do not invent permissions, deployments, or test results.",

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { Shell } from "@/components/shell";
-import { LEVEL_LABEL, MISSION_LABEL, MISSION_PATH, OWNER_GATES, PAYMENT, PIPELINE, RUN_TOKEN } from "@/lib/nexus/company";
+import { LEVEL_LABEL, MISSION_LABEL, MISSION_PATH, OWNER_GATES, PIPELINE, PLATFORM_BILLING, RUN_TOKEN } from "@/lib/nexus/company";
 
 export const Route = createFileRoute("/blueprint")({ component: BlueprintPage });
 
@@ -12,7 +12,7 @@ function BlueprintPage() {
         <p className="font-mono text-xs text-muted">Operating contract · 2.0</p>
         <h1 className="mt-2 text-3xl font-medium">What this company can do</h1>
         <p className="mt-3 text-sm leading-relaxed text-muted">
-          NEXUS is the owner’s command center for Atomic Dream Labs. A mission moves through a fixed workforce.
+          NEXUS is the owner’s command center for this workspace. A mission moves through a fixed workforce.
           Completion is a passing verification record plus your acceptance. An agent saying it is done does not count.
         </p>
         <Section title="The loop">
@@ -46,7 +46,7 @@ function BlueprintPage() {
         </Section>
         <Section title="Payments">
           <p className="text-sm leading-relaxed text-muted">
-            {PAYMENT.business} receives money on {PAYMENT.method} at {PAYMENT.cashtag}. NEXUS shows that destination and stores a payment only when you record it. It does not charge a card, and it does not ask Cash App whether the money arrived.
+            Customer revenue and business expenditure are separate. Revenue does not consume a spending ceiling. Platform billing is separate: {PLATFORM_BILLING.business} is the platform payee on {PLATFORM_BILLING.method} at {PLATFORM_BILLING.cashtag}. That destination is not this workspace’s business account. NEXUS stores a ledger row only when you record it. It does not charge a card, and it does not ask Cash App whether the money arrived.
           </p>
         </Section>
         <Section title="Honest limits">
